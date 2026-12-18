@@ -21,9 +21,16 @@ class Page {
    * at all (CORS or unreachable), ask AgentCheck's server-side probe, which reads the
    * response headers, so the report can say which one it is.
    */
-  async check(url) {
+  async check(url, { asked = false } = {}) {
     const input = String(url || "").trim();
     if (!input) return { ok: false, reason: "Give a URL to check." };
+    // Spec §3.2: name the other origin and the purpose, and get the visitor's approval
+    // before contacting it. A visitor who typed the URL and pressed Check has approved
+    // (asked = true); a check the assistant starts, or one from a shared link, asks first.
+    const origin = Page.originOf(input);
+    if (!asked && origin && origin !== Page.ownOrigin() && !Page.askToContact(origin)) {
+      return { ok: false, declined: true, reason: `The visitor did not allow contacting ${origin}, so nothing was sent to it. Ask them if they want to check it.` };
+    }
     this.state.checking = true;
     this.state.checkedUrl = input;
     this.emit();
@@ -60,6 +67,24 @@ class Page {
       };
     }
     return out;
+  }
+
+  static originOf(url) {
+    try {
+      const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+      return u.origin;
+    } catch {
+      return null;
+    }
+  }
+
+  static ownOrigin() {
+    return typeof location === "undefined" ? null : location.origin;
+  }
+
+  static askToContact(origin) {
+    if (typeof window === "undefined" || typeof window.confirm !== "function") return false;
+    return window.confirm(`AgentCheck wants to contact ${origin} to read its public agent files (agent-manifest.json, network definition, links.json) and check them against the agentic web spec. Nothing of yours is sent. Allow?`);
   }
 
   async serverProbe(url) {
@@ -243,12 +268,13 @@ function renderDirectory(sites) {
   if (meta && App.page.directoryMeta?.generated_at) meta.textContent = `Last checked ${new Date(App.page.directoryMeta.generated_at).toUTCString()} by the server probe.`;
 }
 
-async function runCheck(url) {
+async function runCheck(url, { asked = true } = {}) {
   $("#url").value = url;
   history.replaceState(null, "", `${location.pathname}?url=${encodeURIComponent(url)}`);
   $("#report").scrollIntoView({ behavior: "smooth", block: "start" });
   try {
-    await App.page.check(url);
+    const out = await App.page.check(url, { asked });
+    if (out && out.declined) $("#report").replaceChildren(el("p", { class: "note", text: "Not checked: you chose not to contact that site." }));
   } catch (error) {
     $("#report").replaceChildren(el("p", { class: "note", text: `The check stopped: ${error.message}` }));
   }
@@ -265,7 +291,7 @@ function init() {
   }
   App.page.loadDirectory().then(renderDirectory);
   const pre = new URLSearchParams(location.search).get("url");
-  if (pre) runCheck(pre);
+  if (pre) runCheck(pre, { asked: false });
 }
 
 if (typeof document !== "undefined") {
